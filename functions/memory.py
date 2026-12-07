@@ -31,18 +31,13 @@ class MemoryManager:
 
         self.llm = ChatOpenAI(
             model=settings.base_model,
-            api_key=settings.Open_Api_Key
+            api_key=settings.openai_api_key
         )
 
         self.mem_llm = self.llm.with_structured_output(MakeDes)
         self.chats = {}
 
-    def make_memory(
-        self,
-        user_message: str,
-        config: RunnableConfig,
-        store: BaseStore
-    ):
+    def make_memory(self,user_message: str,config: RunnableConfig,store: BaseStore):
         user_id = config["configurable"]["user_id"]
         namespace = ("users", user_id, "details")
 
@@ -139,11 +134,10 @@ User message:
     def make_thread(self, user_id: str) -> RunnableConfig:
         thread_id = self.create_thread()
 
-        config = {
+        return  {
             "configurable": {
                 "thread_id": thread_id,
                 "user_id": user_id
             }
         }
 
-        return config

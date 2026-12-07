@@ -34,6 +34,14 @@ ANALYSIS RULES:
 - Do not solve the problem directly.
 - Return only information that fits the required structured output.
 
+Set should_enhance=True only when the user request is vague,
+incomplete, or ambiguous.
+
+When should_enhance=True, write enhance_prompt as a clearer version
+of the user's intent. Do not invent requirements or change the user's goal.
+
+When should_enhance=False, set enhance_prompt to null.
+
 """
 
 

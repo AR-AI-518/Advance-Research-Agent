@@ -16,34 +16,6 @@ INJECTION_PATTERNS = [
 ]
 
 
-class InputSanitizer:
-
-    def check_input(self, text: str) -> bool:
-        for pattern in INJECTION_PATTERNS:
-            if re.search(pattern, text, re.IGNORECASE):
-                return True
-
-        return False
-
-    def clean_text(self, text: str) -> str:
-        text = text.strip()
-
-        text = re.sub(r"<[^>]*>", "", text)
-
-        text = re.sub(
-            r"https?://\S+|www\.\S+",
-            "",
-            text
-        )
-
-        text = re.sub(r"-{3,}", "", text)
-        text = re.sub(r"={3,}", "", text)
-
-        text = re.sub(r"\s+", " ", text)
-
-        return text
-
-
 PII_PATTERNS = {
     "email": re.compile(
         r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
@@ -99,6 +71,34 @@ HARMFUL_PATTERNS = {
 
     "fraud": r"\b(phishing|scam|fraud|credit card theft|identity theft)\b",
 }
+
+
+class InputSanitizer:
+
+    def check_input(self, text: str) -> bool:
+        for pattern in INJECTION_PATTERNS:
+            if re.search(pattern, text, re.IGNORECASE):
+                return True
+
+        return False
+
+    def clean_text(self, text: str) -> str:
+        text = text.strip()
+
+        text = re.sub(r"<[^>]*>", "", text)
+
+        text = re.sub(
+            r"https?://\S+|www\.\S+",
+            "",
+            text
+        )
+
+        text = re.sub(r"-{3,}", "", text)
+        text = re.sub(r"={3,}", "", text)
+
+        text = re.sub(r"\s+", " ", text)
+
+        return text
 
 
 class PIIDetector:

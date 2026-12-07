@@ -1,11 +1,23 @@
 from pydantic import BaseModel, Field
+from typing import Optional
 from langchain_openai import ChatOpenAI
 
 from layers.config import get_settings
 
-from prompts import PLAN_REVISION_PROMPT,PROBLEM_ANALYSIS_PROMPT,PLAN_VALIDATION_PROMPT,PROBLEM_PLANNING_PROMPT
+from functions.prompts import PLAN_REVISION_PROMPT,PROBLEM_ANALYSIS_PROMPT,PLAN_VALIDATION_PROMPT,PROBLEM_PLANNING_PROMPT
+
+class needPlan(BaseModel):
+    should_plan: bool = Field(
+        description="True only if the query is complex or multi-part and needs a plan"
+    )
+
 
 class ProblemAnalysis(BaseModel):
+    should_enhance : bool = Field(description="Enhance the user query and make it enhance for better result if the plan is need to make but the query is very weak")
+    enhance_prompt: str = Field(
+        default=None,
+        description="Improved version of the query. Only fill when should_enhance is True."
+    )
     goal: str = Field(description="Main goal of the user")
     requirements: list[str] = Field(description="Important requirements")
     constraints: list[str] = Field(description="Limitations or rules")
@@ -25,6 +37,7 @@ class Task(BaseModel):
 
 class ProblemPlan(BaseModel):
     tasks: list[Task]
+    queries : list[str] = Field(description='2-3 web search queries')
     final_output: str
 
 
@@ -34,22 +47,28 @@ class PlanValidation(BaseModel):
     risks: list[str]
     improvement: str
 
-
 class ProblemBreaker:
     def __init__(self):
         settings = get_settings()
+        self.llm = ChatOpenAI(model=settings.base_model, api_key=settings.openai_api_key)
 
-        self.llm = ChatOpenAI(
-            model=settings.base_model,
-            api_key=settings.openai_api_key
-        )
-
+        self.needplan_llm = self.llm.with_structured_output(needPlan)
         self.analysis_llm = self.llm.with_structured_output(ProblemAnalysis)
         self.plan_llm = self.llm.with_structured_output(ProblemPlan)
         self.validation_llm = self.llm.with_structured_output(PlanValidation)
 
-    def analyze_problem(self, user_request: str) -> ProblemAnalysis:
-        return self.analysis_llm.invoke(
+    async def check_need(self, user_request: str) -> needPlan:
+        return await self.needplan_llm.ainvoke(
+            f"""
+Check the user request and decide if a multi-step plan is required.
+Answer True only for complex or multi-part requests, False for simple ones.
+
+User request:
+{user_request}
+"""
+        )
+    async def analyze_problem(self, user_request: str) -> ProblemAnalysis:
+        return await self.analysis_llm.ainvoke(
             f"""
 {PROBLEM_ANALYSIS_PROMPT}
 User request:
@@ -57,10 +76,17 @@ User request:
 """
         )
 
-    def make_plan(self, analysis: ProblemAnalysis) -> ProblemPlan:
-        return self.plan_llm.invoke(
+
+    async def make_plan(self,query:str, analysis: ProblemAnalysis) -> ProblemPlan:  
+        enhanced = f"Enhanced query:\n{analysis.enhance_prompt}\n\n" if analysis.should_enhance and analysis.enhance_prompt else ""  # CHANGED
+        return await self.plan_llm.ainvoke(                                  # CHANGED
             f"""
 {PROBLEM_PLANNING_PROMPT}
+
+Orignal user request:
+{query}
+
+{enhanced}
 Goal:
 {analysis.goal}
 
@@ -74,12 +100,12 @@ Make small tasks. Add dependencies only when needed.
 """
         )
 
-    def validate_plan(
+    async def validate_plan(                                                 # CHANGED
         self,
         plan: ProblemPlan,
         analysis: ProblemAnalysis
     ) -> PlanValidation:
-        return self.validation_llm.invoke(
+        return await self.validation_llm.ainvoke(                            # CHANGED
             f"""
 {PLAN_VALIDATION_PROMPT}
 Goal:
@@ -95,13 +121,13 @@ Find missing steps, risks, and improvements.
 """
         )
 
-    def revise_plan(
+    async def revise_plan(                                                   # CHANGED
         self,
         old_plan: ProblemPlan,
         analysis: ProblemAnalysis,
         validation: PlanValidation
     ) -> ProblemPlan:
-        return self.plan_llm.invoke(
+        return await self.plan_llm.ainvoke(                                  # CHANGED
             f"""
 {PLAN_REVISION_PROMPT}
 
@@ -119,18 +145,26 @@ Fix all missing steps and risks.
         )
 
 
-def createPlan(query: str) -> ProblemPlan:
+async def createPlan(query: str,p:ProblemAnalysis) -> ProblemPlan:
     breaker = ProblemBreaker()
 
-    analysis = breaker.analyze_problem(query)
-    plan = breaker.make_plan(analysis)
-    validation = breaker.validate_plan(plan, analysis)
+    need = await breaker.check_need(query)
+    if not need.should_plan:
+        return ProblemPlan(
+            tasks=[],
+            queries=[query],
+            final_output="Answer the question directly using search results.",
+        )
+
+    analysis = await breaker.analyze_problem(query)
+    plan = await breaker.make_plan(query=query,analysis=analysis)
+    if not plan.queries:
+        plan.queries= [query]
+    validation = await breaker.validate_plan(plan, analysis)
 
     if validation.is_valid:
         return plan
 
-    return breaker.revise_plan(
-        old_plan=plan,
-        analysis=analysis,
-        validation=validation
+    return await breaker.revise_plan(
+        old_plan=plan, analysis=analysis, validation=validation
     )

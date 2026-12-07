@@ -1,28 +1,30 @@
 from pydantic import BaseModel, Field
-from datetime import datetime, timezone
+from typing import Optional
+# from datetime import datetime, timezone
 
+
+# layers/models.py
+from typing import Literal
+
+Mode = Literal["auto", "writing", "coding", "research", "chat"]
 
 class UserRequest(BaseModel):
-    message: str = Field(
-        min_length=1,
-        max_length=5000,
-        description="A user message to agent"
-    )
-    thread_id: str = Field(
-        default="Default",
-        description="A user conversational ID"
-    )
+    message: str = Field(max_length=4000)
+    thread_id: str | None = None
+    mode: Mode = "auto"          # default: router faisla kare
+
 
 
 class ChatResponse(BaseModel):
-    response: str
-    thread_id: str
-    cached: bool = False
-    model_used: str
-    processing_time: float
-    time_stamp: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
-    )
+    rely: dict
+    thread_id: Optional[str]
+    # cached: bool = False
+    # model_used: str
+    # processing_time: float
+    # time_stamp: str = Field(
+    #     default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    # )
+
 
 
 class MetricsCollection(BaseModel):

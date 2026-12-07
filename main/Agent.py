@@ -1,13 +1,18 @@
+import asyncio                                                              
+
 from layers.config import get_settings
 from functions.memory import MemoryManager
-from functions.planning import createPlan
-from functions.tools import get_search, get_information
+from functions.planning import createPlan,ProblemAnalysis
+from functions.tools import get_search, get_information, search_raw, fetch_page   
 from functions.prompts import URL_SEARCH_PROMPT, DETAILED_RESEARCH_PROMPT
 
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.store.memory import InMemoryStore
+from langgraph.store.base import BaseStore
 from langgraph.checkpoint.memory import MemorySaver
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langsmith import traceable
@@ -15,7 +20,6 @@ from langsmith import traceable
 from pydantic import BaseModel, Field
 from typing import TypedDict, Annotated, Optional
 from langgraph.graph.message import add_messages
-import json
 
 memory = InMemoryStore()
 checkpointer = MemorySaver()
@@ -38,6 +42,7 @@ class StateClass(TypedDict, total=False):
     snippets: list[str]
     titles: list[str]
     planing: list
+    analysis: Optional[ProblemAnalysis]
     memory: object
     research_result: Optional[MakeResearch]
     retry_countSimpleSearch: int
@@ -50,25 +55,21 @@ class StateClass(TypedDict, total=False):
 class Research:
     def __init__(self):
         self.setting = get_settings()
+        self.memory_manager = MemoryManager()
         self.tools = [get_search, get_information]
         self.tool_map = {tool.name: tool for tool in self.tools}
         self.tool_node = ToolNode(self.tools)
-        self.tool_node = ToolNode(self.tools)
 
-        self.baseModel = ChatOpenAI(
-            model=self.setting.base_model,
-            api_key=self.setting.Open_Api_Key,
-            temperature=0,
-            timeout=30,
-            max_retries=0
+        self.baseModel = ChatGoogleGenerativeAI(
+        model=self.setting.base_model,
+        api_key=self.setting.google_api_key,
+        TimeoutError=500
         )
 
-        self.fallbackModel = ChatOpenAI(
-            model=self.setting.fall_back_model,
-            api_key=self.setting.Open_Api_Key,
-            temperature=0,
-            timeout=30,
-            max_retries=0
+        self.fallbackModel= ChatGoogleGenerativeAI(
+        model=self.setting.base_model,
+        api_key=self.setting.google_api_key,
+        TimeoutError=500
         )
 
         self.BaseTool = self.baseModel.bind_tools(tools=self.tools)
@@ -95,6 +96,12 @@ class Research:
         return getattr(raw, "usage_metadata", None) or {}
 
     @staticmethod
+    def enhance_prompt(p: Optional[ProblemAnalysis] = None):
+        if p is not None and p.should_enhance and p.enhance_prompt:
+            return p.enhance_prompt
+        return "Enhance prompt not reqired"
+
+    @staticmethod
     def validate_response(response: dict):
         if response.get("parsing_error"):
             raise ValueError(str(response["parsing_error"]))
@@ -103,12 +110,51 @@ class Research:
             raise ValueError("Structured output was not returned.")
         return result
 
+    # ADDED: plan state mein list[dict] hota hai, pehla element nikalne ka helper
+    @staticmethod
+    def get_plan_dict(state: StateClass) -> Optional[dict]:
+        plan = state.get("planing", [])
+        return plan[0] if plan else None
 
-    def _run_tools(self, model, system_prompt: str, query: str):
+    # ---------------- ADDED: multi-query search helpers ----------------
+    async def search_one(self, q: str):
+        try:
+            return await asyncio.to_thread(search_raw, q)
+        except Exception as e:
+            print(f"[search_one] '{q}' failed: {e}")
+            return []
+
+    async def multi_search(self, queries: list[str], max_sources: int = 10):
+        results = await asyncio.gather(*[self.search_one(q) for q in queries])
+        seen, merged = set(), []
+        for batch in results:
+            for r in batch:
+                if r["url"] in seen:
+                    continue
+                seen.add(r["url"])
+                merged.append(r)
+        return merged[:max_sources]
+
+    async def enrich(self, sources, top: int = 3):
+        texts = await asyncio.gather(
+            *[asyncio.to_thread(fetch_page, s["url"], 1500) for s in sources[:top]]
+        )
+        for s, t in zip(sources[:top], texts):
+            if not t.startswith("Error:"):
+                s["snippet"] = t
+        return sources
+    # ---------------------------------------------------------------------
+
+    def _run_tools(self, model, system_prompt: str, query: str, p: Optional[dict] = None):   # FIXED: p optional dict
+        search_queries = (p or {}).get("queries") or [query]                                  # FIXED: dict se
         messages = [
             SystemMessage(content=system_prompt),
-            HumanMessage(content=query)
+            HumanMessage(content=(
+                f"User question:\n{query}\n\n"
+                "Search using these queries:\n" + "\n".join(f"- {q}" for q in search_queries)
+            )),
         ]
+
         total_input_tokens = 0
         total_output_tokens = 0
 
@@ -126,42 +172,44 @@ class Research:
             tool_result = self.tool_node.invoke({"messages": [response]})
             messages.extend(tool_result.get("messages", []))
 
+        messages.append(HumanMessage(content="Return the final structured result now."))
+
         return messages, total_input_tokens, total_output_tokens
 
-    def MakeMemory(self, state: StateClass) -> dict:
-        userMessage = HumanMessage(content=self.get_query(state))
-        makeMem = MemoryManager.make_memory(userMessage)
-        return {"memory": makeMem}
+    def MakeMemory(self, state: StateClass, config: RunnableConfig, store: BaseStore) -> dict:
+        try:
+            self.memory_manager.make_memory(self.get_query(state), config, store)
+        except Exception as e:
+            print(f"[MakeMemory] memory save failed: {e}")
+        return {"memory": self.memory_manager.get_user_memory(config, store)}
 
-    def makePlan(self, state: StateClass) -> dict:
-        userMessage = HumanMessage(content=self.get_query(state))
-        plan = createPlan(userMessage)
-        return {"planing": plan}
+    async def makePlan(self, state: StateClass) -> dict:
+        try:
+            out = await createPlan(self.get_query(state))
+            plan, analysis = out if isinstance(out, tuple) else (out, None)
+            return {"planing": [plan.model_dump()], "analysis": analysis}
+        except Exception as e:
+            print(f"[makePlan] failed: {e}")
+            return {"planing": [], "analysis": None}
 
-    def makeBaseSearch(self, state: StateClass) -> dict:
+    async def makeBaseSearch(self, state: StateClass, config: RunnableConfig, store: BaseStore) -> dict:   # FIXED: async, multi-query
         try:
             query = self.get_query(state)
-            plan = state.get("planing", [])
-            user_memory = MemoryManager.get_user_memory()
-            system_prompt = f"{URL_SEARCH_PROMPT}\n\nPlan:\n{plan}\n\nMemory:\n{user_memory}"
+            plan_dict = self.get_plan_dict(state)
+            queries = (plan_dict or {}).get("queries") or [query]
 
-            tool_messages, tool_input_tokens, tool_output_tokens = self._run_tools(
-                self.BaseTool, system_prompt, query
-            )
-
-            BaseResponse = self.BaseUrl.invoke(tool_messages)
-            result = self.validate_response(BaseResponse)
-            usage = self.get_usage(BaseResponse)
+            sources = await self.multi_search(queries)
+            if not sources:
+                raise ValueError("No sources found")
+            sources = await self.enrich(sources)
 
             return {
-                "Urls": result.urls,
-                "snippets": result.snippets,
-                "titles": result.titles,
-                "model_used": [self.setting.base_model],
+                "Urls": [s["url"] for s in sources],
+                "snippets": [s["snippet"] for s in sources],
+                "titles": [s["title"] for s in sources],
+                "model_used": [],
                 "error": None,
                 "retry_countSimpleSearch": state.get("retry_countSimpleSearch", 0),
-                "input_tokens": state.get("input_tokens", 0) + tool_input_tokens + usage.get("input_tokens", 0),
-                "output_tokens": state.get("output_tokens", 0) + tool_output_tokens + usage.get("output_tokens", 0)
             }
         except Exception as e:
             return {
@@ -169,15 +217,20 @@ class Research:
                 "retry_countSimpleSearch": state.get("retry_countSimpleSearch", 0) + 1
             }
 
-    def UseFallBackSearch(self, state: StateClass) -> dict:
+    def UseFallBackSearch(self, state: StateClass, config: RunnableConfig, store: BaseStore) -> dict:
         try:
             query = self.get_query(state)
+            enhance_prompt = self.enhance_prompt(state.get("analysis"))
             plan = state.get("planing", [])
-            user_memory = MemoryManager.get_user_memory()
-            system_prompt = f"{URL_SEARCH_PROMPT}\n\nPlan:\n{plan}\n\nMemory:\n{user_memory}"
+            plan_dict = self.get_plan_dict(state)                          # ADDED
+            user_memory = self.memory_manager.get_user_memory(config, store)
+            system_prompt = (
+                f"{URL_SEARCH_PROMPT}\n\nPlan:\n{plan}\n\n"
+                f"Enhanced query:\n{enhance_prompt}\n\nMemory:\n{user_memory}"
+            )
 
             tool_messages, tool_input_tokens, tool_output_tokens = self._run_tools(
-                self.FallBackTool, system_prompt, query
+                self.FallBackTool, system_prompt, query, plan_dict         # FIXED: plan_dict pass
             )
 
             FallBackResponse = self.FallBackUrl.invoke(tool_messages)
@@ -188,7 +241,7 @@ class Research:
                 "Urls": result.urls,
                 "snippets": result.snippets,
                 "titles": result.titles,
-                "model_used": [self.setting.fall_back_model],
+                "model_used": [self.setting.fallback_model],
                 "error": None,
                 "input_tokens": state.get("input_tokens", 0) + tool_input_tokens + usage.get("input_tokens", 0),
                 "output_tokens": state.get("output_tokens", 0) + tool_output_tokens + usage.get("output_tokens", 0)
@@ -196,14 +249,14 @@ class Research:
         except Exception as e:
             return {"error": str(e)}
 
-    def makeBaseResearch(self, state: StateClass) -> dict:
+    def makeBaseResearch(self, state: StateClass, config: RunnableConfig, store: BaseStore) -> dict:
         try:
             query = self.get_query(state)
             plan = state.get("planing", [])
             Urls = state.get("Urls") or []
             Snipits = state.get("snippets", [])
             Title = state.get("titles", [])
-            user_memory = MemoryManager.get_user_memory()
+            user_memory = self.memory_manager.get_user_memory(config, store)
 
             BaseResponse = self.BaseResearch.invoke([
                 SystemMessage(content=(
@@ -234,14 +287,14 @@ class Research:
                 "error": str(e)
             }
 
-    def makeFallResearch(self, state: StateClass) -> dict:
+    def makeFallResearch(self, state: StateClass, config: RunnableConfig, store: BaseStore) -> dict:
         try:
             query = self.get_query(state)
             plan = state.get("planing", [])
             Urls = state.get("Urls") or []
             Snipits = state.get("snippets", [])
             Title = state.get("titles", [])
-            user_memory = MemoryManager.get_user_memory()
+            user_memory = self.memory_manager.get_user_memory(config, store)
 
             FallBackResponse = self.FallBackResearch.invoke([
                 SystemMessage(content=(
@@ -260,7 +313,7 @@ class Research:
 
             return {
                 "research_result": result,
-                "model_used": [self.setting.fall_back_model],
+                "model_used": [self.setting.fallback_model],
                 "error": None,
                 "input_tokens": state.get("input_tokens", 0) + usage.get("input_tokens", 0),
                 "output_tokens": state.get("output_tokens", 0) + usage.get("output_tokens", 0)
@@ -273,7 +326,7 @@ class Research:
             "messages": [
                 AIMessage(content="I ran into a problem while processing that request.")
             ],
-            "error": state.get("error", "Unknown error")
+            "error": state.get("error") or "Unknown error"
         }
 
     @staticmethod
@@ -373,32 +426,3 @@ class Research:
         graph.add_edge("error_handler", END)
 
         return graph.compile(store=memory, checkpointer=checkpointer)
-    
-    @traceable(name="Research Agent")
-    def invoke(self, query: str, UserID: str) -> dict:
-        result = self.graph.invoke(
-            {
-                "messages": [HumanMessage(content=query)],
-                "Urls": [],
-                "snippets": [],
-                "titles": [],
-                "planing": [],
-                "memory": None,
-                "research_result": None,
-                "retry_countSimpleSearch": 0,
-                "retry_countResearch": 0,
-                "error": None,
-                "model_used": [],
-                "input_tokens": 0,
-                "output_tokens": 0
-            },
-            config=MemoryManager.make_thread(user_id=UserID)
-        )
-
-        return {
-            "research_result": result.get("research_result"),
-            "error": result.get("error"),
-            "model_used": result.get("model_used", []),
-            "input_tokens": result.get("input_tokens", 0),
-            "output_tokens": result.get("output_tokens", 0)
-        }
