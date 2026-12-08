@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field
 from typing import Optional
 from langchain_openai import ChatOpenAI
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from layers.config import get_settings
 
@@ -50,7 +51,7 @@ class PlanValidation(BaseModel):
 class ProblemBreaker:
     def __init__(self):
         settings = get_settings()
-        self.llm = ChatOpenAI(model=settings.base_model, api_key=settings.openai_api_key)
+        self.llm = ChatGoogleGenerativeAI(model=settings.base_model, api_key=settings.google_api_key)
 
         self.needplan_llm = self.llm.with_structured_output(needPlan)
         self.analysis_llm = self.llm.with_structured_output(ProblemAnalysis)

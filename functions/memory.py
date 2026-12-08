@@ -6,6 +6,8 @@ from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.store.base import BaseStore
 
+from langchain_google_genai import ChatGoogleGenerativeAI
+
 from layers.config import get_settings
 
 
@@ -29,9 +31,9 @@ class MemoryManager:
     def __init__(self):
         settings = get_settings()
 
-        self.llm = ChatOpenAI(
+        self.llm = ChatGoogleGenerativeAI(
             model=settings.base_model,
-            api_key=settings.openai_api_key
+            api_key=settings.google_api_key
         )
 
         self.mem_llm = self.llm.with_structured_output(MakeDes)

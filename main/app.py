@@ -7,9 +7,8 @@ import uuid
 
 from .devepos import plat,principal
 from .container import Platform
-from ..layers.config import get_settings
-from ..layers.auth import AuthError,Principal
-from ..layers.models import UserRequest,ChatResponse
+from layers.config import get_settings
+from layers.models import UserRequest, ChatResponse
 
 from langchain_core.messages import HumanMessage
 
@@ -51,31 +50,12 @@ async def info(request:Request,call_next):
 
     return response
 
-class crenditals:
-    user_name:str
-    passord:str
-
-@app.post('/register')
-def reg(request:Request,body:crenditals):
-    try:
-        plat(request).auth.register(body.username, body.password)
-    except AuthError as e:
-        raise HTTPException(409, str(e))
-    return {"status": "registered"}
-
-@app.post('/login')
-def login(request:Request,body:crenditals):
-    try:
-        token = plat(request).auth.login(body.username, body.password)
-    except AuthError as e:
-        raise HTTPException(401, str(e))
-    return {"access_token": token, "token_type": "bearer"}
 
 @app.post('/chat', response_model=ChatResponse)
-async def chat(req:UserRequest,request: Request, user: Principal = Depends(principal)):
+async def chat(req:UserRequest,request: Request ):
     p=plat(request)
     m=p.research.memory_manager
-    config=m.make_thread(user_id=user.user_id)
+    config=m.make_thread(user_id=req.user_id)
 
     if req.thread_id:
         config["configurable"]["thread_id"]=req.thread_id
@@ -101,7 +81,7 @@ async def chat(req:UserRequest,request: Request, user: Principal = Depends(princ
     #     target = req.mode                        # user ki marzi, router skip
     #     agent = p.graphs[target]
 
-    result = await p.research.builgGraph().ainvoke(initial_state)
+    result = await p.research.builgGraph().ainvoke(initial_state,config=config)
  
     if result.get('error'):
         raise HTTPException(502, "Research failed, please retry")
@@ -112,3 +92,6 @@ async def chat(req:UserRequest,request: Request, user: Principal = Depends(princ
         'reply': data,
         'thread_id': config["configurable"]["thread_id"]
     }
+
+
+
