@@ -1,6 +1,5 @@
 from pydantic import BaseModel, Field
 from typing import Optional
-from langchain_openai import ChatOpenAI
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from layers.config import get_settings
@@ -38,7 +37,11 @@ class Task(BaseModel):
 
 class ProblemPlan(BaseModel):
     tasks: list[Task]
-    queries : list[str] = Field(description='2-3 web search queries')
+    queries : list[str] = Field(
+    description="Exactly 4-6 web search queries search queries must cover different angles",
+    min_length=3,
+    max_length=6,
+)
     final_output: str
 
 
@@ -51,7 +54,7 @@ class PlanValidation(BaseModel):
 class ProblemBreaker:
     def __init__(self):
         settings = get_settings()
-        self.llm = ChatGoogleGenerativeAI(model=settings.base_model, api_key=settings.google_api_key)
+        self.llm = ChatGoogleGenerativeAI(model=settings.base_model, api_key=settings.google_api_key,)
 
         self.needplan_llm = self.llm.with_structured_output(needPlan)
         self.analysis_llm = self.llm.with_structured_output(ProblemAnalysis)
@@ -146,7 +149,7 @@ Fix all missing steps and risks.
         )
 
 
-async def createPlan(query: str,p:ProblemAnalysis) -> ProblemPlan:
+async def createPlan(query: str) -> tuple[ProblemPlan, Optional[ProblemAnalysis]]:
     breaker = ProblemBreaker()
 
     need = await breaker.check_need(query)
@@ -155,17 +158,21 @@ async def createPlan(query: str,p:ProblemAnalysis) -> ProblemPlan:
             tasks=[],
             queries=[query],
             final_output="Answer the question directly using search results.",
-        )
+        ), None
 
     analysis = await breaker.analyze_problem(query)
-    plan = await breaker.make_plan(query=query,analysis=analysis)
+    plan = await breaker.make_plan(query=query, analysis=analysis)
     if not plan.queries:
-        plan.queries= [query]
+        plan.queries = [query]
     validation = await breaker.validate_plan(plan, analysis)
 
-    if validation.is_valid:
-        return plan
+    if not validation.is_valid:
+        plan = await breaker.revise_plan(
+            old_plan=plan, analysis=analysis, validation=validation
+        )
+        if not plan.queries:
+            plan.queries = [query]
 
-    return await breaker.revise_plan(
-        old_plan=plan, analysis=analysis, validation=validation
-    )
+    return plan, analysis
+
+# How is Pakistan's solar adoption affecting its national grid and electricity prices?

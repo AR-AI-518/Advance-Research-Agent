@@ -16,9 +16,10 @@ class UserRequest(BaseModel):
 
 
 
+
 class ChatResponse(BaseModel):
-    rely: dict
-    thread_id: Optional[str]
+    reply: dict
+    thread_id: Optional[str] = None
     # cached: bool = False
     # model_used: str
     # processing_time: float

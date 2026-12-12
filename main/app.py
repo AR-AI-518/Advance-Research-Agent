@@ -5,7 +5,8 @@ from fastapi.responses import  JSONResponse
 import time
 import uuid
 
-from .devepos import plat,principal
+from functions.planning import createPlan
+from .devepos import plat
 from .container import Platform
 from layers.config import get_settings
 from layers.models import UserRequest, ChatResponse
@@ -93,5 +94,16 @@ async def chat(req:UserRequest,request: Request ):
         'thread_id': config["configurable"]["thread_id"]
     }
 
+@app.get('/plan/{thread_id}')
+async def get_plan(thread_id: str, request: Request):
+    graph = plat(request).research.graph
+    state = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+    return {"plan": state.values.get("planing")}
 
+@app.get('/memory/{thread_id}')
+async def get_memory(thread_id: str, request: Request):
+    graph = plat(request).research.graph
+    state = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+    return {"memory": state.values.get("memory")}  
 
+# uv run uvicorn main.app:app --reload
