@@ -5,7 +5,6 @@ from fastapi.responses import  JSONResponse
 import time
 import uuid
 
-from functions.planning import createPlan
 from .devepos import plat
 from .container import Platform
 from layers.config import get_settings
@@ -82,10 +81,11 @@ async def chat(req:UserRequest,request: Request ):
     #     target = req.mode                        # user ki marzi, router skip
     #     agent = p.graphs[target]
 
-    result = await p.research.builgGraph().ainvoke(initial_state,config=config)
+    result = await p.research.graph.ainvoke(initial_state,config=config)
  
     if result.get('error'):
-        raise HTTPException(502, "Research failed, please retry")
+        detail=f"Research failed: {result.get('error')}"
+        raise HTTPException(502, detail=detail)
 
     data = result["research_result"].model_dump()
 

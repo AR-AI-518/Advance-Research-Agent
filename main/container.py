@@ -1,6 +1,6 @@
 from layers.config import Settings
 from layers.security import InputSanitizer, Validator, PIIDetector
-from .Agent import Research
+from .Agent_Graph import Research
 
 
 class Platform:

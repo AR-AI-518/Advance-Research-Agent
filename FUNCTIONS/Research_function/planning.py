@@ -4,7 +4,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from layers.config import get_settings
 
-from functions.prompts import PLAN_REVISION_PROMPT,PROBLEM_ANALYSIS_PROMPT,PLAN_VALIDATION_PROMPT,PROBLEM_PLANNING_PROMPT
+from .prompts import PLAN_REVISION_PROMPT,PROBLEM_ANALYSIS_PROMPT,PLAN_VALIDATION_PROMPT,PROBLEM_PLANNING_PROMPT
 
 class needPlan(BaseModel):
     should_plan: bool = Field(
@@ -71,26 +71,33 @@ User request:
 {user_request}
 """
         )
-    async def analyze_problem(self, user_request: str) -> ProblemAnalysis:
+    async def analyze_problem(self, user_request: str,documents:Optional[str] = None) -> ProblemAnalysis:
         return await self.analysis_llm.ainvoke(
             f"""
 {PROBLEM_ANALYSIS_PROMPT}
 User request:
 {user_request}
+Document (optional):
+{documents}
 """
         )
 
 
-    async def make_plan(self,query:str, analysis: ProblemAnalysis) -> ProblemPlan:  
+    async def make_plan(self,query:str, analysis: ProblemAnalysis,documents:Optional[str] = None) -> ProblemPlan:  
         enhanced = f"Enhanced query:\n{analysis.enhance_prompt}\n\n" if analysis.should_enhance and analysis.enhance_prompt else ""  # CHANGED
-        return await self.plan_llm.ainvoke(                                  # CHANGED
+        return await self.plan_llm.ainvoke(                                  
             f"""
 {PROBLEM_PLANNING_PROMPT}
 
 Orignal user request:
 {query}
 
+Document (optional):
+{documents}
+
+Enhanced prompt:
 {enhanced}
+
 Goal:
 {analysis.goal}
 
@@ -149,19 +156,19 @@ Fix all missing steps and risks.
         )
 
 
-async def createPlan(query: str) -> tuple[ProblemPlan, Optional[ProblemAnalysis]]:
+async def createPlan(query: str,docs:Optional[str] = None) -> tuple[ProblemPlan, Optional[ProblemAnalysis]]:
     breaker = ProblemBreaker()
 
     need = await breaker.check_need(query)
-    if not need.should_plan:
+    if not need.should_plan and not docs:
         return ProblemPlan(
             tasks=[],
             queries=[query],
             final_output="Answer the question directly using search results.",
         ), None
 
-    analysis = await breaker.analyze_problem(query)
-    plan = await breaker.make_plan(query=query, analysis=analysis)
+    analysis = await breaker.analyze_problem(user_request=query,documents=docs)
+    plan = await breaker.make_plan(query=query, analysis=analysis,documents=docs)
     if not plan.queries:
         plan.queries = [query]
     validation = await breaker.validate_plan(plan, analysis)

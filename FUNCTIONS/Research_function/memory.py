@@ -3,7 +3,6 @@ import uuid
 from pydantic import BaseModel, Field
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_openai import ChatOpenAI
 from langgraph.store.base import BaseStore
 
 from langchain_google_genai import ChatGoogleGenerativeAI
