@@ -16,6 +16,7 @@ import asyncio
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -26,9 +27,9 @@ from typing import Any, Literal
 
 SandboxBackend = Literal["auto", "docker", "subprocess"]
 
-DEFAULT_TIMEOUT_SEC = 30
+DEFAULT_TIMEOUT_SEC = 50
 MAX_TIMEOUT_SEC = 300
-MAX_OUTPUT_CHARS = 8000
+MAX_OUTPUT_CHARS = 9000
 DEFAULT_DOCKER_IMAGE = "python:3.12-slim"
 
 # docker khud fail ho (daemon band, image nahi mili, command nahi mila) to yeh exit codes aate hain
@@ -93,23 +94,13 @@ async def check_python_syntax(code: str, filename: str = "snippet.py") -> dict[s
     return await asyncio.to_thread(_parse_ast_sync, code, filename)
 
 
-async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
-    if proc.returncode is not None:
-        return
+def _kill_process(proc: subprocess.Popen, use_process_group: bool) -> None:
     try:
-        if os.name == "posix":
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        if os.name == "posix" and use_process_group:
+            os.killpg(proc.pid, signal.SIGKILL)
         proc.kill()
-    except ProcessLookupError:
+    except (ProcessLookupError, OSError):
         pass
-    finally:
-        try:
-            await asyncio.wait_for(proc.communicate(), timeout=5)
-        except Exception:
-            pass
 
 
 async def _run_cmd_async(
@@ -121,31 +112,25 @@ async def _run_cmd_async(
     env: dict[str, str] | None = None,
     use_process_group: bool = False,
 ) -> dict[str, Any]:
+    # Popen + thread: Windows ke SelectorEventLoop par asyncio subprocess nahi chalta
     start = time.monotonic()
-    kwargs: dict[str, Any] = {
-        "cwd": str(cwd),
-        "stdout": asyncio.subprocess.PIPE,
-        "stderr": asyncio.subprocess.PIPE,
-        "env": env,
-    }
-    if os.name == "posix" and use_process_group:
-        kwargs["start_new_session"] = True
-
-    proc = await asyncio.create_subprocess_exec(*argv, **kwargs)
+    proc = subprocess.Popen(
+        argv,
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        start_new_session=os.name == "posix" and use_process_group,
+    )
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
-        duration = round(time.monotonic() - start, 3)
-        stdout = _truncate(stdout_b.decode("utf-8", errors="replace"), max_output_chars)
-        stderr = _truncate(stderr_b.decode("utf-8", errors="replace"), max_output_chars)
-        return {
-            "success": proc.returncode == 0,
-            "exit_code": proc.returncode,
-            "stdout": stdout,
-            "stderr": stderr,
-            "duration_sec": duration,
-        }
-    except asyncio.TimeoutError:
-        await _terminate_process(proc)
+        stdout_b, stderr_b = await asyncio.to_thread(proc.communicate, timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        _kill_process(proc, use_process_group)
+        try:
+            await asyncio.to_thread(proc.communicate, timeout=5)
+        except Exception:
+            pass
         return {
             "success": False,
             "exit_code": None,
@@ -155,8 +140,16 @@ async def _run_cmd_async(
             "duration_sec": round(time.monotonic() - start, 3),
         }
     except asyncio.CancelledError:
-        await _terminate_process(proc)
+        _kill_process(proc, use_process_group)
         raise
+
+    return {
+        "success": proc.returncode == 0,
+        "exit_code": proc.returncode,
+        "stdout": _truncate(stdout_b.decode("utf-8", errors="replace"), max_output_chars),
+        "stderr": _truncate(stderr_b.decode("utf-8", errors="replace"), max_output_chars),
+        "duration_sec": round(time.monotonic() - start, 3),
+    }
 
 
 # ----------------------------------------------------------------------
@@ -169,15 +162,13 @@ def _docker_available() -> bool:
 async def _kill_container(name: str) -> None:
     """Timeout/cancel par container ko asal mein band karta hai."""
     try:
-        p = await asyncio.create_subprocess_exec(
-            "docker",
-            "rm",
-            "-f",
-            name,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+        await asyncio.to_thread(
+            subprocess.run,
+            ["docker", "rm", "-f", name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
         )
-        await asyncio.wait_for(p.wait(), timeout=10)
     except Exception:
         pass
 
@@ -378,7 +369,7 @@ async def run_files_in_sandbox_async(
                 return {"success": False, "error": f"Path traversal blocked: {rel_path}"}
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
-            if target.suffix == ".py":
+            if target.suffix == ".py" and content.strip():  # khali __init__.py theek hai
                 syn = await check_python_syntax(content, filename=rel_path)
                 if not syn["valid"]:
                     return {"success": False, "stage": "syntax_check", **syn}

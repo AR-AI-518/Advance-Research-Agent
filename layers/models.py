@@ -9,7 +9,7 @@ from typing import Literal
 Mode = Literal["auto", "writing", "coding", "research", "chat"]
 
 class UserRequest(BaseModel):
-    message: str = Field(max_length=4000)
+    message: str = Field(max_length=5000)
     thread_id: str | None = None
     user_id:str | None = None
     mode: Mode = "auto"          # default: router faisla kare

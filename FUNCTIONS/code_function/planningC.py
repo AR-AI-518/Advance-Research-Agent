@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from layers.config import get_settings
-from functions.prompts import CODE_ANALYSIS_PROMPT, CODE_PLANNING_PROMPT
+from .promptsC import CODE_ANALYSIS_PROMPT, CODE_PLANNING_PROMPT
 
 
 class NeedPlan(BaseModel):
@@ -114,4 +114,5 @@ async def create_plan(query: str, code: Optional[str] = None,error: Optional[str
 
     analysis = await breaker.make_analysis(query=query, code=code, error=error)
     plan = await breaker.make_plan(query=query, analysis=analysis, code=code)
+    print(f'[PLAN,ANALYSIS]:{plan, analysis}')
     return plan, analysis

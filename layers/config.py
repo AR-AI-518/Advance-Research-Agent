@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     base_model: str = "gemini-3.5-flash-lite"
     fallback_model: str = "gemini-3.5-flash-lite"
 
-    jwt_secret: str =
+    jwt_secret: str = 
     jwt_minutes: int = 60      
     max_retries: int = 3
     log_level: str = "INFO"
