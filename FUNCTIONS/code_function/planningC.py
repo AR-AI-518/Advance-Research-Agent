@@ -45,7 +45,7 @@ class CodeBreaker:
     def __init__(self):
         settings = get_settings()
         self.llm = ChatGoogleGenerativeAI(
-            model=settings.base_model, api_key=settings.google_api_key
+            model=settings.base_model, api_key=settings.google_api_key, timeout=500
         )
         self.needplan_llm = self.llm.with_structured_output(NeedPlan)
         self.analysis_llm = self.llm.with_structured_output(CodeAnalysis)

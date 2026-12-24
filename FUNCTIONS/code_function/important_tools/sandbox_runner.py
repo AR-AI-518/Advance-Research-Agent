@@ -233,8 +233,32 @@ def _build_docker_argv(
     return argv
 
 
+PULL_TIMEOUT_SEC = 600
+
+
+async def _prepare_docker(image: str, cwd: Path) -> str:
+    """Daemon check aur image pull run ke timeout se BAHAR. Error string ya "" deta hai."""
+    async def docker(*args: str, timeout: int) -> dict[str, Any]:
+        return await _run_cmd_async(
+            ["docker", *args], cwd=cwd, timeout_sec=timeout, max_output_chars=1500
+        )
+
+    res = await docker("version", "--format", "{{.Server.Version}}", timeout=30)
+    if not res["success"]:
+        return f"Docker daemon is not running: {res.get('stderr') or res.get('error')}"
+    if (await docker("image", "inspect", "--format", "{{.Id}}", image, timeout=30))["success"]:
+        return ""
+    res = await docker("pull", image, timeout=PULL_TIMEOUT_SEC)
+    if not res["success"]:
+        return f"Could not pull image '{image}': {res.get('stderr') or res.get('error')}"
+    return ""
+
+
 async def _run_docker(workspace: Path, entry_file: str, policy: SandboxPolicy) -> dict[str, Any]:
     _open_permissions(workspace)
+    error = await _prepare_docker(policy.docker_image, workspace)
+    if error:
+        return {"success": False, "backend": "docker", "sandbox_error": True, "error": error}
     name = f"sbx-{uuid.uuid4().hex[:12]}"
     argv = _build_docker_argv(workspace, entry_file, policy, name)
     try:
@@ -253,6 +277,8 @@ async def _run_docker(workspace: Path, entry_file: str, policy: SandboxPolicy) -
         await _kill_container(name)
 
     result["backend"] = "docker"
+    if result.get("exit_code") == 137:
+        result["error"] = f"Process killed (exit 137), shayad memory limit {policy.memory_limit}"
     # docker khud fail hua (code ka masla nahi): caller ko batao taake LLM se code na badalwaye
     result["sandbox_error"] = result.get("exit_code") in DOCKER_INFRA_EXIT_CODES
     return result
@@ -308,7 +334,7 @@ async def run_in_sandbox_async(
     with tempfile.TemporaryDirectory(prefix="async-sandbox-") as tmp_dir:
         workspace = Path(tmp_dir)
         script_path = workspace / safe_name
-        script_path.write_text(code, encoding="utf-8")
+        script_path.write_text(code, encoding="utf-8", newline="\n")
 
         if use_docker:
             return await _run_docker(workspace, safe_name, policy)
@@ -368,7 +394,8 @@ async def run_files_in_sandbox_async(
             except ValueError:
                 return {"success": False, "error": f"Path traversal blocked: {rel_path}"}
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            # Windows par bhi LF: CRLF se Linux container mein bash script toot-ti hai
+            target.write_text(content, encoding="utf-8", newline="\n")
             if target.suffix == ".py" and content.strip():  # khali __init__.py theek hai
                 syn = await check_python_syntax(content, filename=rel_path)
                 if not syn["valid"]:

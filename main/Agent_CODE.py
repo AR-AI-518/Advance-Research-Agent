@@ -93,6 +93,7 @@ class State(TypedDict, total=False):
     limitations: list[str]
     review_rounds: int
     needs_retest: bool  # review wale fix ke baad tests dobara banane hain
+    tests_fixed: bool  # ghalat test sirf ek dafa theek karne ki ijazat
     is_project: bool
     files: dict[str, str]  # path -> content (sirf project mode)
 
@@ -124,6 +125,10 @@ class GeneratedTests(BaseModel):
 class FixResult(BaseModel):
     diagnosis: str
     fixed_code: str
+    fixed_tests: str = Field(
+        default="",
+        description="Full corrected test file, ONLY if a test contradicts the user request. Else empty.",
+    )
     docs_consulted: list[str] = Field(default_factory=list)
 
 
@@ -408,6 +413,7 @@ Existing project files:
             "limitations": [],
             "review_rounds": 0,
             "needs_retest": False,
+            "tests_fixed": False,
             "docs_to_read": [],
             "docs_context": "",
             "allow_workspace_read": bool(state.get("allow_workspace_read", False)),
@@ -536,7 +542,9 @@ Existing project files:
     async def make_plan(self, state: State) -> dict:
         """Create plan without reading workspace files."""
         try:
-            out = await create_plan(state["prompt"])
+            # follow-up request par planner ko pichla code / project bhi dikhao
+            old = render_files(state.get("files") or {}) or state.get("code", "")
+            out = await create_plan(state["prompt"], code=old[:12000] or None)
             plan, analysis = out if isinstance(out, tuple) else (out, None)
             return {"planing": [plan.model_dump()], "analysis": analysis}
         except Exception as e:
@@ -730,6 +738,11 @@ Existing project files:
 
     async def test_code(self, state: State) -> dict:
         lang = get_language(state["language"])
+        cases = (self.get_plan_dict(state) or {}).get("test_cases") or []
+        planned = (
+            "\n\nPlanned test cases (skip any that go beyond the user request):\n" + bullets(cases)
+            if cases else ""
+        )
         if state.get("is_project"):
             res = await self.tests_llm.ainvoke(
                 [
@@ -737,7 +750,7 @@ Existing project files:
                     (
                         "human",
                         f"User Request:\n{state['prompt']}\n\n"
-                        f"Project files:\n{render_files(state['files'])}",
+                        f"Project files:\n{render_files(state['files'])}{planned}",
                     ),
                 ]
             )
@@ -770,7 +783,7 @@ Write the test file `{lang.test_file}`.
 Follow the language's standard testing conventions and only import packages that exist in the runtime or the code under test.
 No network or API keys: replace LLM and API calls with fakes.
 It must exit non-zero on any failure.
-{lang.test_hint}
+{lang.test_hint}{planned}
 """,
                 ),
             ]
@@ -801,7 +814,8 @@ It must exit non-zero on any failure.
             if not lang.validator:
                 try:
                     image, error, fixable = await ensure_image(
-                        lang.ext, lang.image, *sources, *extra, local=local
+                        lang.ext, lang.image, *sources, *extra, local=local,
+                        requirements=sandbox_files.get("requirements.txt", ""),
                     )
                 except Exception as exc:
                     image, error, fixable = lang.image, f"ensure_image failed: {exc!r}", False
@@ -882,10 +896,15 @@ Test result:
             ]
         )
         print("FIX_NODE_IS_ACTIVE")
-        return {
-            "code": clean_code(result.fixed_code),
+        update = {
+            "code": clean_code(result.fixed_code) or state["code"],
             "fix_attempts": state.get("fix_attempts", 0) + 1,
         }
+        lang = get_language(state["language"])
+        if result.fixed_tests.strip() and not lang.validator and not state.get("tests_fixed"):
+            print(f"[FIX]: test theek kiya gaya: {result.diagnosis}")
+            update.update(tests=clean_code(result.fixed_tests), tests_fixed=True)
+        return update
 
     async def review_node(self, state: State) -> dict:
         """Tests pass hone ke baad har requirement check karta hai."""

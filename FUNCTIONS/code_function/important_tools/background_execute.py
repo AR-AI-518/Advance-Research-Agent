@@ -18,6 +18,7 @@ TASK_KIND = "sandbox_command"
 DEFAULT_TIMEOUT_SECONDS = 3600
 MAX_TIMEOUT_SECONDS = 86_400
 MAX_ACTIVE_TASKS = 4
+_PROCS: dict[str, subprocess.Popen] = {}
 
 
 def _task_dir(task_id: str) -> Path:
@@ -40,25 +41,28 @@ def _save_meta(task_id: str, meta: dict[str, Any]) -> None:
     (tdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
-def _is_pid_running(pid: int | None) -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """shell=True hai, is liye shell ke saath us ke child processes bhi band karo."""
+    if os.name == "posix":
+        os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    proc.wait(timeout=10)
 
 
 def _refresh_status(meta: dict[str, Any]) -> dict[str, Any]:
     if meta.get("status") != "running":
         return meta
-    pid = meta.get("pid")
+    proc = _PROCS.get(meta["task_id"])
     started_at = meta.get("started_at", time.time())
     timeout = meta.get("timeout", DEFAULT_TIMEOUT_SECONDS)
 
-    if not _is_pid_running(pid):
-        meta["status"] = "completed"
+    if proc is None:  # agent restart hua: exit code ab pata nahi chal sakta
+        meta["status"] = "unknown"
+        _save_meta(meta["task_id"], meta)
+    elif proc.poll() is not None:  # poll() zombie process ko bhi reap karta hai
+        meta["status"] = "completed" if proc.returncode == 0 else "failed"
+        meta["exit_code"] = proc.returncode
         meta["finished_at"] = time.time()
         _save_meta(meta["task_id"], meta)
     elif (time.time() - started_at) > timeout:
@@ -87,10 +91,15 @@ def background_execute(command: str, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> 
 
     log_file = open(log_path, "w", encoding="utf-8")
     try:
-        proc = subprocess.Popen(command, shell=True, stdout=log_file, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.Popen(
+            command, shell=True, stdout=log_file, stderr=subprocess.STDOUT,
+            start_new_session=os.name == "posix",
+        )
     except Exception as exc:
         log_file.close()
         return {"success": False, "error": str(exc)}
+    log_file.close()  # child ke paas apni copy hai
+    _PROCS[task_id] = proc
 
     meta = {
         "task_id": task_id,
@@ -125,13 +134,12 @@ def task_stop(task_id: str) -> dict[str, Any]:
     meta = _load_meta(task_id)
     if meta is None:
         return {"success": False, "error": f"Task not found: {task_id}"}
-    pid = meta.get("pid")
-    if pid and _is_pid_running(pid):
+    proc = _PROCS.get(task_id)
+    if proc is not None and proc.poll() is None:
         try:
-            sig = getattr(signal, "SIGTERM", signal.SIGABRT)
-            os.kill(pid, sig)
-        except OSError as exc:
-            return {"success": False, "error": f"Failed to stop process {pid}: {exc}"}
+            _kill_tree(proc)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"success": False, "error": f"Failed to stop process {proc.pid}: {exc}"}
     meta["status"] = "stopped"
     meta["finished_at"] = time.time()
     _save_meta(task_id, meta)

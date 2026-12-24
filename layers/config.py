@@ -4,9 +4,9 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    google_api_key: str = 
+    google_api_key: str =
     openai_api_key: str = ""   
-    tavily_api_key: str = 
+    tavily_api_key: str = "tvly-ExR8B-fbL8vfwom6S7xEInnNHebu4YZsYqIrn8vjkA3SqsjU"
 
     base_model: str = "gemini-3.5-flash-lite"
     fallback_model: str = "gemini-3.5-flash-lite"
